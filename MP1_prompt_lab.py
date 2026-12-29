@@ -1,0 +1,182 @@
+
+#START SETUP
+import asyncio
+import json
+import os
+import time
+from pathlib import Path
+
+import pandas as pd
+from openai import AsyncOpenAI
+
+# Make sure your OPENAI_API_KEY is set in the environment
+assert os.environ.get('OPENAI_API_KEY'), 'Set OPENAI_API_KEY first'
+
+client = AsyncOpenAI()
+
+MODEL = 'gpt-4o-mini'
+JUDGE_MODEL = 'gpt-4o'
+TEMPERATURE = 0.0
+
+# Cost rates ($ per token) — from W4 cost.py
+RATES = {
+    'gpt-4o-mini': {'in': 0.15 / 1_000_000, 'out': 0.60 / 1_000_000},
+    'gpt-4o':      {'in': 2.50 / 1_000_000, 'out': 10.00 / 1_000_000},
+}
+
+print('Setup complete.')
+
+#LOAD THE DATA
+DATA_DIR = Path('/tmp/officeViewer-decompress-1798542946219/AI-RAG_MP1_PromptLab/MP1_PromptLab/data')
+snippets = [json.loads(line) for line in (DATA_DIR / 'job_snippets.jsonl').read_text().splitlines() if line.strip()]
+golden = {row['id']: row for row in (json.loads(line) for line in (DATA_DIR / 'golden_set.jsonl').read_text().splitlines() if line.strip())}
+
+print(f'Loaded {len(snippets)} snippets, {len(golden)} golden entries.')
+print('Sample snippet:', snippets[0])
+
+#FOUR PROMPT STRATEGIES
+def prompt_zero_shot(snippet_text: str) -> list[dict]:
+    """Strategy 1 — zero-shot. Just ask, no examples, no persona."""
+    # TODO: return a messages list like [{'role': 'user', 'content': '...'}]
+    prompt = f"""
+What are the job ID, company name, job role, and minimum years of experience required in this job description?
+
+Return the answer as a JSON object with these fields:
+- id
+- company
+- role
+- years_experience_required
+
+Job description:
+{snippet_text}
+
+Return only JSON.
+"""
+
+    return [{'role': 'user', 'content': prompt}]
+    raise NotImplementedError
+
+
+def prompt_few_shot(snippet_text: str) -> list[dict]:
+    """Strategy 2 — few-shot. Include 2-3 worked examples in the prompt."""
+    # TODO: same shape, but include examples
+    prompt = f"""
+What are the job ID, company name, job role, and minimum years of experience required? Return the answer as JSON.
+
+Examples:
+
+Input: Acme Corp is hiring a Senior Software Engineer requiring 5 years of experience.
+Output: {{"id": "j01", "company": "Acme Corp", "role": "Senior Software Engineer", "years_experience_required": 5}}
+
+Input: Hooli is hiring a Junior Frontend Developer. Fresh graduates are welcome.
+Output: {{"id": "j05", "company": "Hooli", "role": "Junior Frontend Developer", "years_experience_required": 0}}
+
+Input: Cyberdyne Systems is hiring an AI/ML Research Scientist with no specified experience requirement.
+Output: {{"id": "j10", "company": "Cyberdyne Systems", "role": "AI/ML Research Scientist", "years_experience_required": null}}
+
+Job description:
+{snippet_text}
+
+Return only the JSON object.
+"""
+
+    return [{'role': 'user', 'content': prompt}]
+    raise NotImplementedError
+
+
+def prompt_structured(snippet_text: str) -> list[dict]:
+    """Strategy 3 — structured / role-based. Use a system prompt with a persona and explicit JSON schema."""
+    # TODO: 'You are an expert recruiter... Output JSON with these exact fields...'
+    prompt = f"""
+You are an expert recruiter specializing in job description analysis.
+
+Your task is to identify the job ID, company name, job role, and minimum years of experience required.
+
+Return your answer using this exact JSON schema:
+
+{{
+    "id": "string",
+    "company": "string",
+    "role": "string",
+    "years_experience_required": "integer or null"
+}}
+
+Job description:
+{snippet_text}
+
+Return only a valid JSON object matching the schema.
+"""
+
+    return [{'role': 'user', 'content': prompt}]
+    raise NotImplementedError
+
+
+def prompt_cot(snippet_text: str) -> list[dict]:
+    """Strategy 4 — chain-of-thought. Ask the model to reason before answering."""
+    # TODO: 'Think step by step, then answer with JSON.'
+    prompt = f"""
+Think step by step before answering the following question.
+
+What are the job ID, company name, job role, and minimum years of experience required in this job description?
+
+Consider:
+- The company name and job title.
+- The minimum number of years required if an experience range is given.
+- Whether experience is expressed using words or numbers.
+- Whether no experience requirement is stated.
+
+Check that the extracted information is supported by the job description.
+
+Return the final answer as a JSON object with these fields:
+- id
+- company
+- role
+- years_experience_required
+
+Job description:
+{snippet_text}
+
+Return only the final JSON object. Do not include explanations.
+"""
+
+    return [{'role': 'user', 'content': prompt}]
+    raise NotImplementedError
+
+
+STRATEGIES = {
+    'zero_shot': prompt_zero_shot,
+    'few_shot': prompt_few_shot,
+    'structured': prompt_structured,
+    'cot': prompt_cot,
+}
+print("Four prompt strategies registered.")
+
+async def label_all(prompt_function):
+    results = {}
+
+    for i, snippet in enumerate(snippets):
+        print(f"Processing {i+1}/{len(snippets)}: {snippet['id']}")
+
+        messages = prompt_function(json.dumps(snippet))
+
+        response = await client.chat.completions.create(
+            model=MODEL,
+            messages=messages,
+            temperature=TEMPERATURE
+        )
+
+        results[snippet["id"]] = response.choices[0].message.content.strip()
+
+    print("Completed!")
+    return results
+async def main():
+    results = {}
+
+    for name, prompt_func in STRATEGIES.items():
+        print(f"\nRunning {name}...")
+        results[name] = await label_all(prompt_func)
+
+    return results
+
+
+results = asyncio.run(main())
