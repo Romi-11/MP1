@@ -27,7 +27,7 @@ RATES = {
 print('Setup complete.')
 
 #LOAD THE DATA
-DATA_DIR = Path('/tmp/officeViewer-decompress-1798542946219/AI-RAG_MP1_PromptLab/MP1_PromptLab/data')
+DATA_DIR = Path('/voc/work/data')
 snippets = [json.loads(line) for line in (DATA_DIR / 'job_snippets.jsonl').read_text().splitlines() if line.strip()]
 golden = {row['id']: row for row in (json.loads(line) for line in (DATA_DIR / 'golden_set.jsonl').read_text().splitlines() if line.strip())}
 
