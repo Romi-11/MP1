@@ -65,13 +65,13 @@ What are the job ID, company name, job role, and minimum years of experience req
 
 Examples:
 
-Input: Acme Corp is hiring a Senior Software Engineer requiring 5 years of experience.
+Input: Job id j01. Acme Corp is hiring a Senior Software Engineer requiring 5 years of experience.
 Output: {{"id": "j01", "company": "Acme Corp", "role": "Senior Software Engineer", "years_experience_required": 5}}
 
-Input: Hooli is hiring a Junior Frontend Developer. Fresh graduates are welcome.
+Input: Job id j05. Hooli is hiring a Junior Frontend Developer. Fresh graduates are welcome.
 Output: {{"id": "j05", "company": "Hooli", "role": "Junior Frontend Developer", "years_experience_required": 0}}
 
-Input: Cyberdyne Systems is hiring an AI/ML Research Scientist with no specified experience requirement.
+Input: Job id j010. Cyberdyne Systems is hiring an AI/ML Research Scientist with no specified experience requirement.
 Output: {{"id": "j10", "company": "Cyberdyne Systems", "role": "AI/ML Research Scientist", "years_experience_required": null}}
 
 Job description:
@@ -87,27 +87,25 @@ Return only the JSON object.
 def prompt_structured(snippet_text: str) -> list[dict]:
     """Strategy 3 — structured / role-based. Use a system prompt with a persona and explicit JSON schema."""
     # TODO: 'You are an expert recruiter... Output JSON with these exact fields...'
-    prompt = f"""
+    system_prompt = """
 You are an expert recruiter specializing in job description analysis.
 
 Your task is to identify the job ID, company name, job role, and minimum years of experience required.
 
 Return your answer using this exact JSON schema:
 
-{{
+{
     "id": "string",
     "company": "string",
     "role": "string",
     "years_experience_required": "integer or null"
-}}
-
-Job description:
-{snippet_text}
+}
 
 Return only a valid JSON object matching the schema.
 """
 
-    return [{'role': 'user', 'content': prompt}]
+    return [{'role': 'system', 'content': system_prompt},
+        {'role': 'user', 'content': snippet_text}]
     raise NotImplementedError
 
 
