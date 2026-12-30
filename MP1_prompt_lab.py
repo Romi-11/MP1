@@ -178,3 +178,120 @@ async def main():
 
 
 results = asyncio.run(main())
+
+# ASYNC BATCHING
+
+def parse_response(text: str) -> dict | None:
+    """Try to parse a JSON object out of the model's response. Return None if it doesn't parse.
+    
+    Hint: models sometimes wrap JSON in ```json ... ``` fences. Strip them first.
+    """
+    # TODO: extract + parse the JSON, return a dict or None
+    text = text.strip()
+
+    # Remove JSON fences if present
+    if text.startswith("```json"):
+        text = text[7:]
+    elif text.startswith("```"):
+        text = text[3:]
+
+    if text.endswith("```"):
+        text = text[:-3]
+
+    try:
+        parsed = json.loads(text.strip())
+        return parsed if isinstance(parsed, dict) else None
+
+    except json.JSONDecodeError:
+        return None
+
+    raise NotImplementedError
+
+
+async def run_one(strategy_name: str, snippet: dict) -> dict:
+    """Run one strategy on one snippet. Return a dict with all the captured fields."""
+    # TODO: call the model, time the call, compute cost, parse the response
+    # Prepare the prompt
+    prompt_function = STRATEGIES[strategy_name]
+    messages = prompt_function(json.dumps(snippet))
+
+    # Record start time
+    start_time = time.perf_counter()
+
+    # Call the model
+    response = await client.chat.completions.create(
+        model=MODEL,
+        messages=messages,
+        temperature=TEMPERATURE
+    )
+
+    # Calculate latency in seconds
+    latency_s = time.perf_counter() - start_time
+
+    # Capture raw response
+    raw_response = response.choices[0].message.content or ""
+
+    # Parse the response
+    parsed = parse_response(raw_response)
+
+    # Capture token usage
+    prompt_tokens = response.usage.prompt_tokens
+    completion_tokens = response.usage.completion_tokens
+
+    # Calculate cost in USD
+    cost_usd = (
+        prompt_tokens * RATES[MODEL]["in"]
+        + completion_tokens * RATES[MODEL]["out"]
+    )
+
+    return {
+        "strategy": strategy_name,
+        "snippet_id": snippet["id"],
+        "raw_response": raw_response,
+        "parsed": parsed,
+        "cost_usd": cost_usd,
+        "latency_s": latency_s
+    }
+
+    raise NotImplementedError
+
+
+async def run_all() -> list[dict]:
+    """Run all 10 × 4 = 40 calls in parallel. Use asyncio.gather."""
+    # TODO: build the task list, gather, return results
+     # Build the task list
+    tasks = [
+        run_one(strategy_name, snippet)
+        for strategy_name in STRATEGIES
+        for snippet in snippets[:10]
+    ]
+
+    print(f"Running {len(tasks)} LLM calls in parallel...")
+
+    # Execute all tasks concurrently
+    results = await asyncio.gather(*tasks)
+
+    print("All calls completed!")
+
+    return results
+
+
+# Execute Step 3
+if __name__ == "__main__":
+
+    results = asyncio.run(run_all())
+
+    # Convert results into a DataFrame
+    df = pd.DataFrame(results)
+
+    print("\nTotal calls:", len(df))
+    print(f"Total cost: ${df['cost_usd'].sum():.6f}")
+
+    print("\nCalls per strategy:")
+    print(df.groupby("strategy").size())
+
+    print("\nSuccessful extractions:", df["parsed"].notna().sum())
+    print("Failed extractions:", df["parsed"].isna().sum())
+
+    print("\nSample results:")
+    print(df.head().to_string(index=False))
