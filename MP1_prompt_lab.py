@@ -177,7 +177,7 @@ async def main():
     return results
 
 
-results = asyncio.run(main())
+# results = asyncio.run(main())
 
 # ASYNC BATCHING
 
@@ -275,13 +275,166 @@ async def run_all() -> list[dict]:
 
     return results
 
+# SCORE AGAINST THE GOLDEN SET
 
-# Execute Step 3
-if __name__ == "__main__":
+def score_accuracy(extracted: dict | None, gold: dict) -> int:
+    """Compare 3 fields. Case-insensitive, whitespace-trimmed for strings. Return 0, 1, 2, or 3."""
 
-    results = asyncio.run(run_all())
+    # Count exact matches (with normalisation)
+    if extracted is None:
+        return 0
 
-    # Convert results into a DataFrame
+    fields = [
+        "company",
+        "role",
+        "years_experience_required"
+    ]
+
+    accuracy = 0
+
+    for field in fields:
+
+        if field not in extracted or field not in gold:
+            continue
+
+        extracted_value = extracted[field]
+        gold_value = gold[field]
+
+        if isinstance(extracted_value, str):
+            extracted_value = extracted_value.strip().lower()
+
+        if isinstance(gold_value, str):
+            gold_value = gold_value.strip().lower()
+
+        if extracted_value == gold_value:
+            accuracy += 1
+
+    return accuracy
+
+async def score_llm_judge(snippet_text: str, extracted: dict | None, gold: dict) -> int:
+    """Use gpt-4o as a judge. Return integer 1-4. """
+    if extracted is None:
+        return 1
+
+    judge_prompt = f"""
+    You are an expert evaluator of job description extractions.
+
+Evaluate the extracted information against the original
+job description and the golden set.
+
+Original job description:
+{snippet_text}
+
+Golden set:
+{json.dumps(gold)}
+
+Extracted information:
+{json.dumps(extracted)}
+
+Evaluate these three fields:
+- company
+- role
+- years_experience_required
+
+Rubric (suggested):
+      4 — all three fields correct
+      3 — two of three correct, no fabricated data
+      2 — one of three correct, or fabricated a field
+      1 — none correct or unparsable
+  Return only an integer between 1 and 4.
+  Do not include explanations.  
+    """
+    # TODO: prompt the judge with both the gold and the extracted, ask for a 1-4 score
+    response = await client.chat.completions.create(
+        model=JUDGE_MODEL,
+        messages=[
+            {"role": "user", "content": judge_prompt}
+        ],
+        temperature=TEMPERATURE
+    )
+
+    raw_score = response.choices[0].message.content or ""
+
+    score = int(raw_score.strip())
+
+    if not 1 <= score <= 4:
+        raise ValueError(f"Invalid judge score: {score}")
+
+    return score
+print("Scoring functions implemented successfully.")
+# APPLY SCORING TO ALL 40 RESULTS
+
+async def apply_scoring(results):
+
+    scored = []
+
+    for result in results:
+
+        snippet_id = result["snippet_id"]
+        extracted = result["parsed"]
+        gold = golden[snippet_id]
+
+        # Get the original job description
+        snippet_text = next(
+            s["snippet"] for s in snippets
+            if s["id"] == snippet_id
+        )
+
+        # Calculate the three scores
+        accuracy = score_accuracy(extracted, gold)
+
+        parse_success = extracted is not None
+
+        llm_judge_score = await score_llm_judge(
+            snippet_text, extracted, gold
+        )
+
+        # Add scores to the existing result
+        scored.append({
+            **result,
+            "accuracy": accuracy,
+            "parse_success": parse_success,
+            "llm_judge_score": llm_judge_score
+        })
+
+    print(f"Scored {len(scored)} results.")
+
+    return scored
+
+# BUILD THE COMPARISON TABLE
+def build_summary(scored):
+
+    df = pd.DataFrame(scored)
+
+    summary = df.groupby('strategy').agg({
+        'accuracy': 'mean',
+        'parse_success': 'mean',
+        'llm_judge_score': 'mean',
+        'cost_usd': 'sum',
+        'latency_s': 'median',
+    }).round(6)
+
+    summary.columns = [
+        'Accuracy (mean of 3)',
+        'Parse rate',
+        'Judge score',
+        'Total cost ($)',
+        'Latency p50 (s)'
+    ]
+
+    print("\nComparison Table:")
+    print(summary.to_string())
+
+    return summary
+# EXECUTE ALL STEPS
+
+async def execute_lab():
+
+    # STEP 3 - ASYNC BATCHING
+    print("\nSTEP 3 - ASYNC BATCHING")
+
+    results = await run_all()
+
     df = pd.DataFrame(results)
 
     print("\nTotal calls:", len(df))
@@ -295,3 +448,31 @@ if __name__ == "__main__":
 
     print("\nSample results:")
     print(df.head().to_string(index=False))
+
+    # STEP 4 - APPLY SCORING
+    print("\nSTEP 4 - APPLY SCORING")
+
+    scored = await apply_scoring(results)
+
+    scored_df = pd.DataFrame(scored)
+
+    print(scored_df[
+        [
+            "strategy",
+            "snippet_id",
+            "accuracy",
+            "parse_success",
+            "llm_judge_score"
+        ]
+    ].to_string(index=False))
+
+    # STEP 5 - BUILD COMPARISON TABLE
+    print("\nSTEP 5 - BUILD COMPARISON TABLE")
+
+    summary = build_summary(scored)
+
+    return summary
+
+
+if __name__ == "__main__":
+    summary = asyncio.run(execute_lab())
